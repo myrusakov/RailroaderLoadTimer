@@ -1,0 +1,16 @@
+# Build output
+**/bin/
+**/obj/
+.vs/
+
+# Downloaded build/install dependencies
+vendor/
+
+# Packaged binaries and archives
+dist/
+package/*.dll
+
+# Local test output
+smoke-test.log
+*.user
+*.suo

@@ -1,0 +1,9 @@
+{
+  "Id": "RailroaderLoadTimer",
+  "DisplayName": "Load / Unload Timer",
+  "Author": "Codex",
+  "Version": "1.0.0",
+  "ManagerVersion": "0.27.0",
+  "AssemblyName": "RailroaderLoadTimer.dll",
+  "EntryMethod": "RailroaderLoadTimer.Main.Load"
+}

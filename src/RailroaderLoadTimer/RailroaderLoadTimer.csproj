@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>RailroaderLoadTimer</AssemblyName>
+    <RootNamespace>RailroaderLoadTimer</RootNamespace>
+    <RailroaderPath Condition="'$(RailroaderPath)' == ''">E:\Steam\steamapps\common\Railroader</RailroaderPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="UnityModManager" Version="0.32.4" PrivateAssets="all" />
+
+    <Reference Include="Assembly-CSharp" HintPath="$(RailroaderPath)\Railroader_Data\Managed\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="Definition" HintPath="$(RailroaderPath)\Railroader_Data\Managed\Definition.dll" Private="false" />
+    <Reference Include="KeyValue.Runtime" HintPath="$(RailroaderPath)\Railroader_Data\Managed\KeyValue.Runtime.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.IMGUIModule" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.IMGUIModule.dll" Private="false" />
+    <Reference Include="UnityEngine.TextRenderingModule" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.TextRenderingModule.dll" Private="false" />
+  </ItemGroup>
+</Project>
