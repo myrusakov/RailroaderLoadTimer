@@ -6,6 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>RailroaderLoadTimer</AssemblyName>
     <RootNamespace>RailroaderLoadTimer</RootNamespace>
+    <Version>1.3.2</Version>
     <RailroaderPath Condition="'$(RailroaderPath)' == ''">E:\Steam\steamapps\common\Railroader</RailroaderPath>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
   </PropertyGroup>
@@ -18,7 +19,5 @@
     <Reference Include="KeyValue.Runtime" HintPath="$(RailroaderPath)\Railroader_Data\Managed\KeyValue.Runtime.dll" Private="false" />
     <Reference Include="UnityEngine" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.CoreModule.dll" Private="false" />
-    <Reference Include="UnityEngine.IMGUIModule" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.IMGUIModule.dll" Private="false" />
-    <Reference Include="UnityEngine.TextRenderingModule" HintPath="$(RailroaderPath)\Railroader_Data\Managed\UnityEngine.TextRenderingModule.dll" Private="false" />
   </ItemGroup>
 </Project>

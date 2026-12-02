@@ -14,7 +14,23 @@ using var pe = new PEReader(stream);
 var reader = pe.GetMetadataReader();
 var pattern = new Regex(args[1], RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 var typeOnly = args.Skip(2).Any(arg => arg == "--type-only");
+var referencesOnly = args.Skip(2).Any(arg => arg == "--refs");
 var typeNames = new TypeNameProvider();
+
+if (referencesOnly)
+{
+    foreach (var handle in reader.MemberReferences)
+    {
+        var member = reader.GetMemberReference(handle);
+        var parentName = EntityName(reader, member.Parent, typeNames);
+        var memberName = reader.GetString(member.Name);
+        var qualifiedName = parentName + "." + memberName;
+        if (pattern.IsMatch(qualifiedName))
+            Console.WriteLine(qualifiedName);
+    }
+
+    return 0;
+}
 
 foreach (var handle in reader.TypeDefinitions)
 {
@@ -65,6 +81,32 @@ foreach (var handle in reader.TypeDefinitions)
 }
 
 return 0;
+
+static string EntityName(MetadataReader reader, EntityHandle handle, TypeNameProvider provider)
+{
+    switch (handle.Kind)
+    {
+        case HandleKind.TypeReference:
+            var reference = reader.GetTypeReference((TypeReferenceHandle)handle);
+            var referenceNamespace = reader.GetString(reference.Namespace);
+            var referenceName = reader.GetString(reference.Name);
+            return string.IsNullOrEmpty(referenceNamespace)
+                ? referenceName
+                : referenceNamespace + "." + referenceName;
+        case HandleKind.TypeDefinition:
+            var definition = reader.GetTypeDefinition((TypeDefinitionHandle)handle);
+            var definitionNamespace = reader.GetString(definition.Namespace);
+            var definitionName = reader.GetString(definition.Name);
+            return string.IsNullOrEmpty(definitionNamespace)
+                ? definitionName
+                : definitionNamespace + "." + definitionName;
+        case HandleKind.TypeSpecification:
+            return reader.GetTypeSpecification((TypeSpecificationHandle)handle)
+                .DecodeSignature(provider, null);
+        default:
+            return handle.Kind.ToString();
+    }
+}
 
 sealed class TypeNameProvider : ISignatureTypeProvider<string, object?>
 {

@@ -1,294 +1,573 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Game.State;
+using Game;
 using Model;
+using Model.Definition;
 using Model.Ops;
+using UI.Tags;
 using UnityEngine;
 
 namespace RailroaderLoadTimer
 {
     public sealed class LoadTimerOverlay : MonoBehaviour
     {
-        private const float PollIntervalRealSeconds = 0.5f;
-        private const long StalledAfterGameSeconds = 300;
-        private const long ForgetAfterGameSeconds = 1800;
-        private const float QuantityEpsilon = 0.0001f;
-        private const int WindowId = 0x524C54;
+        private const float PollIntervalRealSeconds = 1f;
+        private const float IndustryModelIntervalRealSeconds = 2f;
+        private const float TagRefreshIntervalRealSeconds = 0.1f;
+        private const float ErrorLogIntervalRealSeconds = 30f;
+        private const string TimerColor = "#FFD166";
 
-        private readonly Dictionary<string, CarTracker> _trackers = new Dictionary<string, CarTracker>();
-        private readonly List<CarTracker> _visible = new List<CarTracker>();
-        private Rect _window = new Rect(20f, 110f, 370f, 78f);
+        private readonly Dictionary<SlotKey, LoadProgressTracker> _trackers =
+            new Dictionary<SlotKey, LoadProgressTracker>();
+        private readonly Dictionary<string, Car> _cars = new Dictionary<string, Car>();
+        private readonly HashSet<SlotKey> _seen = new HashSet<SlotKey>();
+        private readonly List<SlotKey> _trackerRemovals = new List<SlotKey>();
+        private readonly List<LoadProgressTracker> _visible = new List<LoadProgressTracker>();
+        private readonly List<string> _loadPropertyKeys = new List<string>();
+        private readonly Dictionary<string, int> _activeSlotCounts = new Dictionary<string, int>();
+        private readonly Dictionary<string, string> _tagTextByCar = new Dictionary<string, string>();
+        private readonly Dictionary<TagCallout, TagDecoration> _decorations =
+            new Dictionary<TagCallout, TagDecoration>();
+        private readonly HashSet<TagCallout> _desiredTags = new HashSet<TagCallout>();
+        private readonly List<TagCallout> _tagRemovals = new List<TagCallout>();
+        private readonly Dictionary<string, IndustryUnloader?> _unloadersByIdentifier =
+            new Dictionary<string, IndustryUnloader?>();
+
         private float _nextPollAt;
-        private GUIStyle? _rowStyle;
-        private GUIStyle? _statusStyle;
-        private bool _worldAvailable;
+        private float _nextIndustryModelAt;
+        private float _nextTagRefreshAt;
+        private float _nextErrorLogAt;
+        private bool _refreshIndustryModels;
+        private OpsController? _unloaderCacheOwner;
+        private Action<string>? _log;
+
+        public void Initialize(Action<string> log)
+        {
+            _log = log;
+        }
 
         private void Update()
         {
-            if (Time.unscaledTime < _nextPollAt)
+            var realNow = Time.unscaledTime;
+            if (realNow < _nextPollAt)
                 return;
 
-            _nextPollAt = Time.unscaledTime + PollIntervalRealSeconds;
+            _nextPollAt = realNow + PollIntervalRealSeconds;
+            _refreshIndustryModels = realNow >= _nextIndustryModelAt;
+            if (_refreshIndustryModels)
+                _nextIndustryModelAt = realNow + IndustryModelIntervalRealSeconds;
+
             PollCars();
+        }
+
+        private void LateUpdate()
+        {
+            var realNow = Time.unscaledTime;
+            if (realNow < _nextTagRefreshAt)
+                return;
+
+            _nextTagRefreshAt = realNow + TagRefreshIntervalRealSeconds;
+            UpdateTagTexts();
+        }
+
+        private void OnDestroy()
+        {
+            RestoreAllTagTexts();
         }
 
         private void PollCars()
         {
             TrainController? controller;
-            long now;
+            double now;
 
             try
             {
                 controller = TrainController.Shared;
-                now = StateManager.Now;
+                now = TimeWeather.Now.TotalSeconds;
             }
-            catch
+            catch (Exception exception)
             {
-                ResetVisible();
+                LogPollingError("Не удалось прочитать состояние мира", exception);
+                ResetTracking();
                 return;
             }
 
-            if (controller == null || controller.Cars == null || now <= 0)
+            if (controller == null || controller.Cars == null || !IsFinite(now) || now <= 0d)
             {
-                ResetVisible();
+                ResetTracking();
                 return;
             }
 
-            _worldAvailable = true;
+            _seen.Clear();
+            _cars.Clear();
 
-            var seen = new HashSet<string>();
-            foreach (var car in controller.Cars)
+            try
             {
-                if (car == null || string.IsNullOrEmpty(car.id))
-                    continue;
-
-                if (!TryReadLoad(car, out var quantity, out var capacity, out var loadName))
-                    continue;
-
-                seen.Add(car.id);
-                if (!_trackers.TryGetValue(car.id, out var tracker))
+                foreach (var car in controller.Cars)
                 {
-                    tracker = new CarTracker(car.id, CarName(car), quantity, capacity, loadName, now);
-                    _trackers.Add(car.id, tracker);
-                    continue;
+                    if (car == null || string.IsNullOrEmpty(car.id))
+                        continue;
+
+                    try
+                    {
+                        if (!car.Archetype.IsFreight())
+                            continue;
+
+                        _cars[car.id] = car;
+                        ProcessFreightCar(car, now);
+                    }
+                    catch (Exception exception)
+                    {
+                        LogPollingError("Не удалось прочитать груз вагона " + car.id, exception);
+                    }
                 }
-
-                tracker.Name = CarName(car);
-                tracker.Capacity = capacity;
-                tracker.LoadName = loadName;
-                tracker.Observe(quantity, now);
             }
-
-            foreach (var id in _trackers.Keys.Where(id => !seen.Contains(id)).ToArray())
-                _trackers.Remove(id);
-
-            _visible.Clear();
-            foreach (var tracker in _trackers.Values)
+            catch (Exception exception)
             {
-                if (tracker.IsFinished || now - tracker.LastChangeAt > ForgetAfterGameSeconds)
-                    continue;
-
-                if (tracker.Direction != 0)
-                    _visible.Add(tracker);
+                LogPollingError("Не удалось перебрать вагоны", exception);
+                ResetTracking();
+                return;
             }
 
-            _visible.Sort((a, b) => b.LastChangeAt.CompareTo(a.LastChangeAt));
+            RemoveMissingTrackers();
+            BuildTagText(now);
         }
 
-        private static bool TryReadLoad(Car car, out float quantity, out float capacity, out string loadName)
+        private void ProcessFreightCar(Car car, double now)
         {
-            quantity = 0f;
-            capacity = 0f;
-            loadName = string.Empty;
-
             var slots = car.Definition?.LoadSlots;
             var values = car.KeyValueObject?.Dictionary;
             if (slots == null || slots.Count == 0 || values == null)
-                return false;
+                return;
 
-            var found = false;
-            var names = new List<string>();
             for (var index = 0; index < slots.Count; index++)
             {
-                var slot = slots[index];
-                capacity += Math.Max(0f, slot.MaximumCapacity);
+                var capacity = Math.Max(0f, slots[index].MaximumCapacity);
+                if (capacity <= LoadProgressTracker.QuantityEpsilon)
+                    continue;
 
-                if (!values.TryGetValue("load." + index, out var value))
+                if (!values.TryGetValue(LoadPropertyKey(index), out var value))
                     continue;
 
                 var info = CarLoadInfo.FromPropertyValue(value);
                 if (!info.HasValue)
                     continue;
 
-                found = true;
-                quantity += Math.Max(0f, info.Value.Quantity);
-                if (!string.IsNullOrEmpty(info.Value.LoadId) && !names.Contains(info.Value.LoadId))
-                    names.Add(info.Value.LoadId);
-            }
+                var load = info.Value;
+                var quantity = Math.Max(0f, load.Quantity);
+                if (!IsFinite(capacity) || !IsFinite(quantity))
+                    continue;
 
-            loadName = string.Join(", ", names.ToArray());
-            return found && capacity > QuantityEpsilon;
-        }
+                var loadId = load.LoadId ?? string.Empty;
+                var key = new SlotKey(car.id, index);
+                _seen.Add(key);
 
-        private static string CarName(Car car)
-        {
-            var ident = car.Ident.ToString();
-            return string.IsNullOrWhiteSpace(ident) ? car.DisplayName : ident;
-        }
-
-        private void ResetVisible()
-        {
-            _worldAvailable = false;
-            _visible.Clear();
-            _trackers.Clear();
-        }
-
-        private void OnGUI()
-        {
-            if (!_worldAvailable)
-                return;
-
-            EnsureStyles();
-            var rowCount = Math.Max(1, Math.Min(8, _visible.Count));
-            _window.height = 54f + rowCount * 26f;
-            _window = GUI.Window(WindowId, _window, DrawWindow, "Таймер погрузки");
-            _window.x = Mathf.Clamp(_window.x, 0f, Math.Max(0f, Screen.width - _window.width));
-            _window.y = Mathf.Clamp(_window.y, 0f, Math.Max(0f, Screen.height - _window.height));
-        }
-
-        private void DrawWindow(int id)
-        {
-            if (_visible.Count == 0)
-            {
-                GUI.Label(new Rect(12f, 28f, _window.width - 24f, 24f), "Нет активной погрузки или разгрузки", _statusStyle);
-            }
-            else
-            {
-                var count = Math.Min(8, _visible.Count);
-                for (var index = 0; index < count; index++)
+                if (!_trackers.TryGetValue(key, out var tracker))
                 {
-                    var tracker = _visible[index];
-                    var y = 27f + index * 26f;
-                    GUI.Label(new Rect(12f, y, 122f, 23f), tracker.Name, _rowStyle);
-                    GUI.Label(new Rect(136f, y, 220f, 23f), tracker.Status(StateManager.Now), _rowStyle);
+                    tracker = new LoadProgressTracker(
+                        car.id,
+                        index,
+                        quantity,
+                        capacity,
+                        loadId,
+                        now);
+                    _trackers.Add(key, tracker);
                 }
-            }
-
-            GUI.DragWindow(new Rect(0f, 0f, _window.width, 24f));
-        }
-
-        private void EnsureStyles()
-        {
-            if (_rowStyle != null)
-                return;
-
-            _rowStyle = new GUIStyle(GUI.skin.label)
-            {
-                alignment = TextAnchor.MiddleLeft,
-                fontSize = 13,
-                clipping = TextClipping.Clip
-            };
-            _statusStyle = new GUIStyle(_rowStyle)
-            {
-                alignment = TextAnchor.MiddleCenter
-            };
-        }
-
-        private sealed class CarTracker
-        {
-            public readonly string Id;
-            public string Name;
-            public string LoadName;
-            public float Quantity;
-            public float Capacity;
-            public long LastSampleAt;
-            public long LastChangeAt;
-            public int Direction;
-            public int ChangeCount;
-            public double RatePerGameSecond;
-
-            public CarTracker(string id, string name, float quantity, float capacity, string loadName, long now)
-            {
-                Id = id;
-                Name = name;
-                LoadName = loadName;
-                Quantity = quantity;
-                Capacity = capacity;
-                LastSampleAt = now;
-                LastChangeAt = long.MinValue / 2;
-            }
-
-            public bool IsFinished => Direction > 0
-                ? Quantity >= Capacity - QuantityEpsilon
-                : Direction < 0 && Quantity <= QuantityEpsilon;
-
-            public void Observe(float nextQuantity, long now)
-            {
-                var elapsed = now - LastSampleAt;
-                var delta = nextQuantity - Quantity;
-
-                if (elapsed > 0 && Math.Abs(delta) > QuantityEpsilon)
+                else
                 {
-                    var nextDirection = delta > 0f ? 1 : -1;
-                    var instantRate = Math.Abs(delta) / elapsed;
+                    tracker.Observe(quantity, capacity, loadId, now);
+                }
 
-                    if (Direction != nextDirection || now - LastChangeAt > StalledAfterGameSeconds)
+                if (_refreshIndustryModels)
+                {
+                    if (tracker.Direction < 0 &&
+                        TryEstimateIndustryUnload(car, loadId, quantity, out var modeledSeconds))
                     {
-                        Direction = nextDirection;
-                        ChangeCount = 1;
-                        RatePerGameSecond = instantRate;
+                        tracker.ApplyModeledRemaining(now, modeledSeconds);
                     }
                     else
                     {
-                        ChangeCount++;
-                        RatePerGameSecond = RatePerGameSecond <= 0d
-                            ? instantRate
-                            : RatePerGameSecond * 0.65d + instantRate * 0.35d;
+                        tracker.ClearModeledEstimate();
                     }
+                }
+            }
+        }
 
-                    LastChangeAt = now;
+        private bool TryEstimateIndustryUnload(
+            Car car,
+            string loadId,
+            float slotQuantity,
+            out double gameSeconds)
+        {
+            gameSeconds = 0d;
+            var opsController = OpsController.Shared;
+            if (opsController == null)
+                return false;
+
+            var maybeWaybill = car.Waybill;
+            if (!maybeWaybill.HasValue)
+                return false;
+
+            var destination = maybeWaybill.Value.Destination;
+            var currentPosition = opsController.PositionForCar(car);
+            if (!currentPosition.HasValue || !currentPosition.Value.Equals(destination))
+                return false;
+
+            var unloader = FindIndustryUnloader(opsController, destination.Identifier);
+            if (unloader == null || unloader.load == null ||
+                !string.Equals(unloader.load.id, loadId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var industry = unloader.Industry;
+            if (industry == null || industry.Storage == null)
+                return false;
+
+            var multiplier = ContractExtensions.GetContractMultiplier(industry);
+            if (!IsFinite(multiplier) || multiplier <= 0f)
+                return false;
+
+            var targetQuantity = QuantityForLoad(car, loadId);
+            if (targetQuantity <= LoadProgressTracker.QuantityEpsilon)
+                targetQuantity = slotQuantity;
+
+            var queuedQuantity = targetQuantity;
+            var targetSeen = false;
+            foreach (var otherCar in opsController.CarsAtPosition(destination))
+            {
+                if (otherCar == null)
+                    continue;
+
+                if (otherCar == car)
+                {
+                    targetSeen = true;
+                    continue;
                 }
 
-                Quantity = nextQuantity;
-                LastSampleAt = now;
+                var otherWaybill = otherCar.Waybill;
+                if (!otherWaybill.HasValue ||
+                    !otherWaybill.Value.Destination.Equals(destination))
+                {
+                    continue;
+                }
+
+                var otherQuantity = QuantityForLoad(otherCar, loadId);
+                if (otherQuantity > LoadProgressTracker.QuantityEpsilon &&
+                    (otherQuantity < targetQuantity ||
+                    otherQuantity == targetQuantity && !targetSeen))
+                {
+                    queuedQuantity += otherQuantity;
+                }
             }
 
-            public string Status(long now)
+            if (!targetSeen)
+                return false;
+
+            var prefix = unloader.sharedStorage ? null : unloader.subIdentifier;
+            var storedQuantity = industry.Storage.QuantityInStorage(unloader.load, prefix);
+            return IndustryUnloadEstimator.TryEstimateGameSeconds(
+                queuedQuantity,
+                storedQuantity,
+                unloader.maxStorage * multiplier,
+                unloader.carUnloadRate * multiplier,
+                unloader.storageConsumptionRate * multiplier,
+                out gameSeconds);
+        }
+
+        private IndustryUnloader? FindIndustryUnloader(
+            OpsController opsController,
+            string identifier)
+        {
+            if (!ReferenceEquals(_unloaderCacheOwner, opsController))
             {
-                var percent = Capacity <= QuantityEpsilon
-                    ? 0
-                    : Mathf.Clamp(Mathf.RoundToInt(Quantity / Capacity * 100f), 0, 100);
-                var verb = Direction > 0 ? "погрузка" : "разгрузка";
-
-                if (now - LastChangeAt > StalledAfterGameSeconds)
-                    return string.Format("{0} {1}% — ожидание", verb, percent);
-
-                if (ChangeCount < 2 || RatePerGameSecond <= 0d)
-                    return string.Format("{0} {1}% — измерение…", verb, percent);
-
-                var remaining = Direction > 0 ? Capacity - Quantity : Quantity;
-                var seconds = Math.Max(0d, remaining / RatePerGameSecond);
-                return string.Format("{0} {1}% — ещё {2}", verb, percent, FormatDuration(seconds));
+                _unloadersByIdentifier.Clear();
+                _unloaderCacheOwner = opsController;
             }
 
-            private static string FormatDuration(double seconds)
+            if (_unloadersByIdentifier.TryGetValue(identifier, out var cached))
+                return cached;
+
+            IndustryUnloader? result = null;
+            var industries = opsController.AllIndustries;
+            if (industries != null)
             {
-                if (double.IsNaN(seconds) || double.IsInfinity(seconds))
-                    return "—";
+                foreach (var industry in industries)
+                {
+                    if (industry == null)
+                        continue;
 
-                var totalMinutes = Math.Max(1, (int)Math.Ceiling(seconds / 60d));
-                if (totalMinutes < 60)
-                    return totalMinutes + " мин";
+                    foreach (var component in industry.Components)
+                    {
+                        if (component != null &&
+                            string.Equals(component.Identifier, identifier, StringComparison.Ordinal))
+                        {
+                            result = component as IndustryUnloader;
+                            break;
+                        }
+                    }
 
-                var hours = totalMinutes / 60;
-                var minutes = totalMinutes % 60;
-                if (hours < 24)
-                    return minutes == 0 ? hours + " ч" : string.Format("{0} ч {1} мин", hours, minutes);
+                    if (result != null)
+                        break;
+                }
+            }
 
-                var days = hours / 24;
-                hours %= 24;
-                return hours == 0 ? days + " д" : string.Format("{0} д {1} ч", days, hours);
+            _unloadersByIdentifier.Add(identifier, result);
+            return result;
+        }
+
+        private float QuantityForLoad(Car car, string loadId)
+        {
+            var slots = car.Definition?.LoadSlots;
+            var values = car.KeyValueObject?.Dictionary;
+            if (slots == null || values == null)
+                return 0f;
+
+            var quantity = 0f;
+            for (var index = 0; index < slots.Count; index++)
+            {
+                if (!values.TryGetValue(LoadPropertyKey(index), out var value))
+                    continue;
+
+                var info = CarLoadInfo.FromPropertyValue(value);
+                if (info.HasValue &&
+                    string.Equals(info.Value.LoadId, loadId, StringComparison.Ordinal))
+                {
+                    quantity += Math.Max(0f, info.Value.Quantity);
+                }
+            }
+
+            return quantity;
+        }
+
+        private void RemoveMissingTrackers()
+        {
+            _trackerRemovals.Clear();
+            foreach (var pair in _trackers)
+            {
+                if (!_seen.Contains(pair.Key))
+                    _trackerRemovals.Add(pair.Key);
+            }
+
+            foreach (var key in _trackerRemovals)
+                _trackers.Remove(key);
+        }
+
+        private void BuildTagText(double now)
+        {
+            _visible.Clear();
+            _activeSlotCounts.Clear();
+            _tagTextByCar.Clear();
+
+            foreach (var tracker in _trackers.Values)
+            {
+                if (tracker.Direction == 0 || tracker.IsFinished || tracker.ShouldForget(now))
+                    continue;
+
+                tracker.RefreshStatus(now);
+                _visible.Add(tracker);
+
+                _activeSlotCounts.TryGetValue(tracker.CarId, out var count);
+                _activeSlotCounts[tracker.CarId] = count + 1;
+            }
+
+            _visible.Sort(CompareTrackers);
+            foreach (var tracker in _visible)
+            {
+                var line = TrackerLine(tracker, _activeSlotCounts[tracker.CarId] > 1);
+                if (_tagTextByCar.TryGetValue(tracker.CarId, out var current))
+                    _tagTextByCar[tracker.CarId] = current + "\n" + line;
+                else
+                    _tagTextByCar.Add(tracker.CarId, line);
+            }
+        }
+
+        private void UpdateTagTexts()
+        {
+            _desiredTags.Clear();
+
+            foreach (var pair in _tagTextByCar)
+            {
+                if (!_cars.TryGetValue(pair.Key, out var car))
+                    continue;
+
+                var tag = car.TagCallout;
+                if (tag == null || tag.callout == null)
+                    continue;
+
+                _desiredTags.Add(tag);
+                ApplyTagText(tag, pair.Value);
+            }
+
+            _tagRemovals.Clear();
+            foreach (var pair in _decorations)
+            {
+                if (pair.Key == null || !_desiredTags.Contains(pair.Key))
+                {
+                    RestoreTagText(pair.Key, pair.Value);
+                    _tagRemovals.Add(pair.Key!);
+                }
+            }
+
+            foreach (var tag in _tagRemovals)
+                _decorations.Remove(tag);
+        }
+
+        private void ApplyTagText(TagCallout tag, string timerText)
+        {
+            var current = tag.callout.Text ?? string.Empty;
+            if (_decorations.TryGetValue(tag, out var existingDecoration) &&
+                string.Equals(existingDecoration.TimerText, timerText, StringComparison.Ordinal) &&
+                current.EndsWith(existingDecoration.Suffix, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var baseText = current;
+
+            var decoration = existingDecoration;
+            if (decoration != null &&
+                current.EndsWith(decoration.Suffix, StringComparison.Ordinal))
+            {
+                baseText = current.Substring(0, current.Length - decoration.Suffix.Length);
+            }
+
+            var separator = string.IsNullOrEmpty(baseText) ? string.Empty : "\n";
+            var suffix = separator + "<size=80%><color=" + TimerColor + ">" +
+                timerText + "</color></size>";
+            var desired = baseText + suffix;
+
+            if (!string.Equals(current, desired, StringComparison.Ordinal))
+            {
+                tag.callout.Text = desired;
+                tag.callout.Layout(300f);
+            }
+
+            if (decoration == null)
+            {
+                decoration = new TagDecoration();
+                _decorations.Add(tag, decoration);
+            }
+
+            decoration.Suffix = suffix;
+            decoration.TimerText = timerText;
+        }
+
+        private void RestoreAllTagTexts()
+        {
+            foreach (var pair in _decorations)
+                RestoreTagText(pair.Key, pair.Value);
+
+            _decorations.Clear();
+            _desiredTags.Clear();
+            _tagRemovals.Clear();
+        }
+
+        private static void RestoreTagText(TagCallout? tag, TagDecoration decoration)
+        {
+            if (tag == null || tag.callout == null)
+                return;
+
+            var current = tag.callout.Text ?? string.Empty;
+            if (current.EndsWith(decoration.Suffix, StringComparison.Ordinal))
+            {
+                tag.callout.Text = current.Substring(0, current.Length - decoration.Suffix.Length);
+                tag.callout.Layout(300f);
+            }
+        }
+
+        private string LoadPropertyKey(int index)
+        {
+            while (_loadPropertyKeys.Count <= index)
+                _loadPropertyKeys.Add("load." + _loadPropertyKeys.Count);
+
+            return _loadPropertyKeys[index];
+        }
+
+        private static string TrackerLine(LoadProgressTracker tracker, bool showSlot)
+        {
+            if (!showSlot)
+                return tracker.StatusText;
+
+            var slotName = string.IsNullOrEmpty(tracker.LoadId)
+                ? "слот " + (tracker.SlotIndex + 1)
+                : tracker.LoadId;
+            return slotName + ": " + tracker.StatusText;
+        }
+
+        private static int CompareTrackers(LoadProgressTracker left, LoadProgressTracker right)
+        {
+            var carComparison = string.Compare(left.CarId, right.CarId, StringComparison.Ordinal);
+            return carComparison != 0 ? carComparison : left.SlotIndex.CompareTo(right.SlotIndex);
+        }
+
+        private static bool IsFinite(double value)
+        {
+            return !double.IsNaN(value) && !double.IsInfinity(value);
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private void LogPollingError(string message, Exception exception)
+        {
+            var now = Time.realtimeSinceStartup;
+            if (now < _nextErrorLogAt)
+                return;
+
+            _nextErrorLogAt = now + ErrorLogIntervalRealSeconds;
+            _log?.Invoke(message + ": " + exception);
+        }
+
+        private void ResetTracking()
+        {
+            _trackers.Clear();
+            _cars.Clear();
+            _seen.Clear();
+            _trackerRemovals.Clear();
+            _visible.Clear();
+            _activeSlotCounts.Clear();
+            _tagTextByCar.Clear();
+            _unloadersByIdentifier.Clear();
+            _unloaderCacheOwner = null;
+        }
+
+        private sealed class TagDecoration
+        {
+            public string Suffix = string.Empty;
+            public string TimerText = string.Empty;
+        }
+
+        private readonly struct SlotKey : IEquatable<SlotKey>
+        {
+            private readonly string _carId;
+            private readonly int _slotIndex;
+
+            public SlotKey(string carId, int slotIndex)
+            {
+                _carId = carId;
+                _slotIndex = slotIndex;
+            }
+
+            public bool Equals(SlotKey other)
+            {
+                return _slotIndex == other._slotIndex &&
+                    string.Equals(_carId, other._carId, StringComparison.Ordinal);
+            }
+
+            public override bool Equals(object? obj)
+            {
+                return obj is SlotKey other && Equals(other);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    return ((_carId != null ? _carId.GetHashCode() : 0) * 397) ^ _slotIndex;
+                }
             }
         }
     }
