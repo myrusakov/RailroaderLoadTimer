@@ -2,7 +2,7 @@
   "Id": "RailroaderLoadTimer",
   "DisplayName": "Load / Unload Timer",
   "Author": "Codex",
-  "Version": "1.3.2",
+  "Version": "1.3.3",
   "ManagerVersion": "0.27.8",
   "AssemblyName": "RailroaderLoadTimer.dll",
   "EntryMethod": "RailroaderLoadTimer.Main.Load"

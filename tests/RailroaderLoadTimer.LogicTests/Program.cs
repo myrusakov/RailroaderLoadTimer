@@ -21,7 +21,9 @@ var tests = new (string Name, Action Run)[]
     ("Industry model includes queued cars", IndustryModelIncludesQueuedCars),
     ("Blocked storage has no estimate", BlockedStorageHasNoEstimate),
     ("Constant-time model matches hourly reference", ConstantTimeModelMatchesHourlyReference),
-    ("Modeled ETA counts down without samples", ModeledEtaCountsDownWithoutSamples)
+    ("Modeled ETA counts down without samples", ModeledEtaCountsDownWithoutSamples),
+    ("Repeated native refresh leaves the finished tag alone", RepeatedTagRefreshDoesNotRedraw),
+    ("Changed tag content or dimensions still trigger layout", ChangedTagStillUpdates)
 };
 
 foreach (var test in tests)
@@ -31,6 +33,46 @@ foreach (var test in tests)
 }
 
 return 0;
+
+static void RepeatedTagRefreshDoesNotRedraw()
+{
+    const string title = "SR 130008";
+    const string destination = "Connelly Creek P3/P4";
+    const string timer = "погрузка 1% — измерение…";
+    var presentation = new TagPresentation();
+    AssertEqual(true, presentation.UpdateText(destination, timer, destination));
+    AssertEqual(true, presentation.NeedsLayout(title, 300f));
+    var displayedText = presentation.Text;
+    presentation.MarkLaidOut(title, 300f);
+
+    for (var index = 0; index < 5; index++)
+    {
+        AssertEqual(false, presentation.UpdateText(destination, timer, displayedText));
+        AssertEqual(false, presentation.NeedsLayout(title, 300f));
+    }
+
+    AssertEqual(destination + "\n<size=80%><color=#FFD166>" + timer + "</color></size>", displayedText);
+}
+
+static void ChangedTagStillUpdates()
+{
+    var presentation = new TagPresentation();
+    AssertEqual(true, presentation.UpdateText(null, "погрузка 1%", null));
+    AssertEqual("<size=80%><color=#FFD166>погрузка 1%</color></size>", presentation.Text);
+    presentation.MarkLaidOut("SR 130008", 300f);
+
+    AssertEqual(true, presentation.UpdateText(null, "погрузка 2%", presentation.Text));
+    AssertEqual(true, presentation.NeedsLayout("SR 130008", 300f));
+    presentation.MarkLaidOut("SR 130008", 300f);
+
+    AssertEqual(true, presentation.UpdateText("Connelly Creek P3/P4", "погрузка 2%", presentation.Text));
+    AssertEqual("Connelly Creek P3/P4", presentation.NativeText);
+    AssertEqual(true, presentation.NeedsLayout("SR 130008", 300f));
+    presentation.MarkLaidOut("SR 130008", 300f);
+
+    AssertEqual(true, presentation.NeedsLayout("BM 109091", 300f));
+    AssertEqual(true, presentation.NeedsLayout("SR 130008", 250f));
+}
 
 static LoadProgressTracker Tracker(float quantity = 0f, string loadId = "coal")
 {

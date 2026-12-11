@@ -4,7 +4,7 @@ using Game;
 using Model;
 using Model.Definition;
 using Model.Ops;
-using UI.Tags;
+using UI;
 using UnityEngine;
 
 namespace RailroaderLoadTimer
@@ -13,9 +13,7 @@ namespace RailroaderLoadTimer
     {
         private const float PollIntervalRealSeconds = 1f;
         private const float IndustryModelIntervalRealSeconds = 2f;
-        private const float TagRefreshIntervalRealSeconds = 0.1f;
         private const float ErrorLogIntervalRealSeconds = 30f;
-        private const string TimerColor = "#FFD166";
 
         private readonly Dictionary<SlotKey, LoadProgressTracker> _trackers =
             new Dictionary<SlotKey, LoadProgressTracker>();
@@ -26,16 +24,14 @@ namespace RailroaderLoadTimer
         private readonly List<string> _loadPropertyKeys = new List<string>();
         private readonly Dictionary<string, int> _activeSlotCounts = new Dictionary<string, int>();
         private readonly Dictionary<string, string> _tagTextByCar = new Dictionary<string, string>();
-        private readonly Dictionary<TagCallout, TagDecoration> _decorations =
-            new Dictionary<TagCallout, TagDecoration>();
-        private readonly HashSet<TagCallout> _desiredTags = new HashSet<TagCallout>();
-        private readonly List<TagCallout> _tagRemovals = new List<TagCallout>();
+        private readonly Dictionary<Callout, TagPresentation> _tagPresentations =
+            new Dictionary<Callout, TagPresentation>();
+        private readonly List<Callout> _tagRemovals = new List<Callout>();
         private readonly Dictionary<string, IndustryUnloader?> _unloadersByIdentifier =
             new Dictionary<string, IndustryUnloader?>();
 
         private float _nextPollAt;
         private float _nextIndustryModelAt;
-        private float _nextTagRefreshAt;
         private float _nextErrorLogAt;
         private bool _refreshIndustryModels;
         private OpsController? _unloaderCacheOwner;
@@ -58,19 +54,10 @@ namespace RailroaderLoadTimer
                 _nextIndustryModelAt = realNow + IndustryModelIntervalRealSeconds;
 
             PollCars();
+            PruneInactiveTagTexts();
         }
 
-        private void LateUpdate()
-        {
-            var realNow = Time.unscaledTime;
-            if (realNow < _nextTagRefreshAt)
-                return;
-
-            _nextTagRefreshAt = realNow + TagRefreshIntervalRealSeconds;
-            UpdateTagTexts();
-        }
-
-        private void OnDestroy()
+        private void OnDisable()
         {
             RestoreAllTagTexts();
         }
@@ -382,27 +369,49 @@ namespace RailroaderLoadTimer
             }
         }
 
-        private void UpdateTagTexts()
+        internal bool TryWriteTagText(Callout callout, string? nativeText, Car car)
         {
-            _desiredTags.Clear();
-
-            foreach (var pair in _tagTextByCar)
+            if (string.IsNullOrEmpty(car.id) ||
+                !_tagTextByCar.TryGetValue(car.id, out var timerText) ||
+                !_cars.TryGetValue(car.id, out var trackedCar) || trackedCar != car)
             {
-                if (!_cars.TryGetValue(pair.Key, out var car))
-                    continue;
-
-                var tag = car.TagCallout;
-                if (tag == null || tag.callout == null)
-                    continue;
-
-                _desiredTags.Add(tag);
-                ApplyTagText(tag, pair.Value);
+                _tagPresentations.Remove(callout);
+                return false;
             }
 
-            _tagRemovals.Clear();
-            foreach (var pair in _decorations)
+            if (!_tagPresentations.TryGetValue(callout, out var presentation))
             {
-                if (pair.Key == null || !_desiredTags.Contains(pair.Key))
+                presentation = new TagPresentation();
+                _tagPresentations.Add(callout, presentation);
+            }
+
+            if (presentation.UpdateText(nativeText, timerText, callout.Text))
+                callout.Text = presentation.Text;
+
+            return true;
+        }
+
+        internal bool TryLayoutTag(Callout callout, float maxWidth)
+        {
+            if (!_tagPresentations.TryGetValue(callout, out var presentation))
+                return false;
+
+            var title = callout.Title;
+            if (presentation.NeedsLayout(title, maxWidth))
+            {
+                callout.Layout(maxWidth);
+                presentation.MarkLaidOut(title, maxWidth);
+            }
+
+            return true;
+        }
+
+        private void PruneInactiveTagTexts()
+        {
+            _tagRemovals.Clear();
+            foreach (var pair in _tagPresentations)
+            {
+                if (pair.Key == null || !pair.Key.isActiveAndEnabled)
                 {
                     RestoreTagText(pair.Key, pair.Value);
                     _tagRemovals.Add(pair.Key!);
@@ -410,70 +419,27 @@ namespace RailroaderLoadTimer
             }
 
             foreach (var tag in _tagRemovals)
-                _decorations.Remove(tag);
-        }
+                _tagPresentations.Remove(tag);
 
-        private void ApplyTagText(TagCallout tag, string timerText)
-        {
-            var current = tag.callout.Text ?? string.Empty;
-            if (_decorations.TryGetValue(tag, out var existingDecoration) &&
-                string.Equals(existingDecoration.TimerText, timerText, StringComparison.Ordinal) &&
-                current.EndsWith(existingDecoration.Suffix, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            var baseText = current;
-
-            var decoration = existingDecoration;
-            if (decoration != null &&
-                current.EndsWith(decoration.Suffix, StringComparison.Ordinal))
-            {
-                baseText = current.Substring(0, current.Length - decoration.Suffix.Length);
-            }
-
-            var separator = string.IsNullOrEmpty(baseText) ? string.Empty : "\n";
-            var suffix = separator + "<size=80%><color=" + TimerColor + ">" +
-                timerText + "</color></size>";
-            var desired = baseText + suffix;
-
-            if (!string.Equals(current, desired, StringComparison.Ordinal))
-            {
-                tag.callout.Text = desired;
-                tag.callout.Layout(300f);
-            }
-
-            if (decoration == null)
-            {
-                decoration = new TagDecoration();
-                _decorations.Add(tag, decoration);
-            }
-
-            decoration.Suffix = suffix;
-            decoration.TimerText = timerText;
+            _tagRemovals.Clear();
         }
 
         private void RestoreAllTagTexts()
         {
-            foreach (var pair in _decorations)
+            foreach (var pair in _tagPresentations)
                 RestoreTagText(pair.Key, pair.Value);
 
-            _decorations.Clear();
-            _desiredTags.Clear();
-            _tagRemovals.Clear();
+            _tagPresentations.Clear();
         }
 
-        private static void RestoreTagText(TagCallout? tag, TagDecoration decoration)
+        private static void RestoreTagText(Callout? callout, TagPresentation presentation)
         {
-            if (tag == null || tag.callout == null)
+            if (callout == null || !string.Equals(callout.Text, presentation.Text, StringComparison.Ordinal))
                 return;
 
-            var current = tag.callout.Text ?? string.Empty;
-            if (current.EndsWith(decoration.Suffix, StringComparison.Ordinal))
-            {
-                tag.callout.Text = current.Substring(0, current.Length - decoration.Suffix.Length);
-                tag.callout.Layout(300f);
-            }
+            callout.Text = presentation.NativeText;
+            if (callout.isActiveAndEnabled)
+                callout.Layout(presentation.LayoutWidth);
         }
 
         private string LoadPropertyKey(int index)
@@ -523,6 +489,7 @@ namespace RailroaderLoadTimer
 
         private void ResetTracking()
         {
+            RestoreAllTagTexts();
             _trackers.Clear();
             _cars.Clear();
             _seen.Clear();
@@ -532,12 +499,6 @@ namespace RailroaderLoadTimer
             _tagTextByCar.Clear();
             _unloadersByIdentifier.Clear();
             _unloaderCacheOwner = null;
-        }
-
-        private sealed class TagDecoration
-        {
-            public string Suffix = string.Empty;
-            public string TimerText = string.Empty;
         }
 
         private readonly struct SlotKey : IEquatable<SlotKey>

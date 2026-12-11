@@ -8,6 +8,9 @@ namespace RailroaderLoadTimer
     {
         private const string CompatibleVersion = "2025.1";
         private static LoadTimerOverlay? _overlay;
+        internal static LoadTimerOverlay? ActiveOverlay => _overlay != null && _overlay.isActiveAndEnabled
+            ? _overlay
+            : null;
 
         public static bool Load(UnityModManager.ModEntry modEntry)
         {
@@ -17,6 +20,16 @@ namespace RailroaderLoadTimer
                 modEntry.Logger.Log(string.Format(
                     "Railroader Load Timer disabled: game version {0} is not supported. Expected Railroader 2025.1.x.",
                     string.IsNullOrEmpty(gameVersion) ? "<unknown>" : gameVersion));
+                return false;
+            }
+
+            try
+            {
+                TagCalloutPatch.Install();
+            }
+            catch (Exception exception)
+            {
+                modEntry.Logger.LogException("Could not install the vehicle-tag UI hook:", exception);
                 return false;
             }
 
@@ -50,6 +63,7 @@ namespace RailroaderLoadTimer
                 }
                 else if (_overlay != null)
                 {
+                    _overlay.enabled = false;
                     UnityEngine.Object.Destroy(_overlay.gameObject);
                     _overlay = null;
                 }

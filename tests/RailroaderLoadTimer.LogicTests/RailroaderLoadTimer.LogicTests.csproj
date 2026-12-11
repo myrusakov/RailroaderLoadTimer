@@ -10,5 +10,6 @@
   <ItemGroup>
     <Compile Include="..\..\src\RailroaderLoadTimer\IndustryUnloadEstimator.cs" Link="IndustryUnloadEstimator.cs" />
     <Compile Include="..\..\src\RailroaderLoadTimer\LoadProgressTracker.cs" Link="LoadProgressTracker.cs" />
+    <Compile Include="..\..\src\RailroaderLoadTimer\TagPresentation.cs" Link="TagPresentation.cs" />
   </ItemGroup>
 </Project>
